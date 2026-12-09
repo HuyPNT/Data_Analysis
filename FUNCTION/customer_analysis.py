@@ -5,6 +5,16 @@ import logging
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
 
 
+INVALID_CUSTOMER_IDS = {'', 'KH_UNKNOWN', 'N/A', 'UNKNOWN', 'NONE', 'NAN'}
+
+
+def _filter_valid_customers(df):
+    """Lọc bỏ các giao dịch khách vãng lai / thiếu mã khách hàng định danh."""
+    df_valid = df.dropna(subset=['Mã khách hàng']).copy()
+    cust_upper = df_valid['Mã khách hàng'].astype(str).str.strip().str.upper()
+    return df_valid[~cust_upper.isin(INVALID_CUSTOMER_IDS)].copy()
+
+
 def calculate_rfm(df):
     """
     Tính điểm RFM cho từng khách hàng.
@@ -18,9 +28,8 @@ def calculate_rfm(df):
     df_copy = df.copy()
     df_copy['Ngày bán'] = pd.to_datetime(df_copy['Ngày bán'], errors='coerce')
 
-    # Lọc bỏ khách hàng ẩn danh
-    df_copy = df_copy.dropna(subset=['Mã khách hàng'])
-    df_copy = df_copy[df_copy['Mã khách hàng'].astype(str).str.strip() != '']
+    # Lọc bỏ khách hàng ẩn danh / khách vãng lai (kể cả sau khi làm sạch gán KH_UNKNOWN)
+    df_copy = _filter_valid_customers(df_copy)
 
     if df_copy.empty:
         logging.warning("Không có dữ liệu khách hàng hợp lệ để tính RFM")
@@ -28,13 +37,13 @@ def calculate_rfm(df):
 
     reference_date = df_copy['Ngày bán'].max() + pd.Timedelta(days=1)
 
-    rfm = df_copy.groupby('Mã khách hàng').agg({
-        'Ngày bán': lambda x: (reference_date - x.max()).days,
-        'Mã giao dịch': 'nunique',
-        'Thành tiền': 'sum'
-    }).reset_index()
-
-    rfm.columns = ['Mã khách hàng', 'Recency', 'Frequency', 'Monetary']
+    rfm = df_copy.groupby('Mã khách hàng', sort=False).agg(
+        last_date=('Ngày bán', 'max'),
+        Frequency=('Mã giao dịch', 'nunique'),
+        Monetary=('Thành tiền', 'sum')
+    ).reset_index()
+    rfm['Recency'] = (reference_date - rfm['last_date']).dt.days
+    rfm = rfm[['Mã khách hàng', 'Recency', 'Frequency', 'Monetary']]
 
     # Tính điểm R, F, M (1-5) bằng qcut
     try:
@@ -70,6 +79,7 @@ def segment_customers(df, n_clusters=4):
     try:
         from sklearn.preprocessing import StandardScaler
         from sklearn.cluster import KMeans
+        from sklearn.metrics import silhouette_score
     except ImportError:
         logging.warning("sklearn chưa được cài đặt. Sử dụng phân khúc đơn giản thay thế.")
         return _simple_segmentation(rfm)
@@ -81,13 +91,40 @@ def segment_customers(df, n_clusters=4):
     features_scaled = scaler.fit_transform(features)
 
     # Đảm bảo n_clusters không vượt quá số mẫu
-    actual_clusters = min(n_clusters, len(rfm))
-    if actual_clusters < 2:
+    max_k = min(6, len(rfm) - 1)
+    if max_k < 2:
         return _simple_segmentation(rfm)
 
-    # K-Means
-    kmeans = KMeans(n_clusters=actual_clusters, random_state=42, n_init=10)
-    rfm['Cluster'] = kmeans.fit_predict(features_scaled)
+    # Tự động chọn k tối ưu bằng Silhouette Score (k = 2..6)
+    # Với tập dữ liệu lớn (>10,000 KH), thử k trên mẫu 10,000 điểm để tăng tốc độ rồi fit toàn bộ 1 lần
+    silhouette_by_k = {}
+    best_k = min(n_clusters, max_k)
+    best_sil = -1.0
+
+    if len(features_scaled) > 10000:
+        rng = np.random.RandomState(42)
+        eval_idx = rng.choice(len(features_scaled), size=10000, replace=False)
+        eval_features = features_scaled[eval_idx]
+    else:
+        eval_features = features_scaled
+
+    sample_n = min(2000, len(eval_features))
+    for k in range(2, max_k + 1):
+        km = KMeans(n_clusters=k, random_state=42, n_init=5)
+        eval_labels = km.fit_predict(eval_features)
+        try:
+            s = float(silhouette_score(eval_features, eval_labels, sample_size=sample_n, random_state=42))
+        except Exception:
+            s = 0.0
+        silhouette_by_k[k] = round(s, 4)
+        if s > best_sil:
+            best_sil = s
+            best_k = k
+
+    actual_clusters = best_k
+    sil_score = best_sil
+    final_km = KMeans(n_clusters=actual_clusters, random_state=42, n_init=10)
+    rfm['Cluster'] = final_km.fit_predict(features_scaled)
 
     # Gán nhãn phân khúc dựa trên Monetary trung bình của cluster
     cluster_monetary = rfm.groupby('Cluster')['Monetary'].mean().sort_values(ascending=False)
@@ -108,7 +145,10 @@ def segment_customers(df, n_clusters=4):
     summary.columns = ['Phân khúc', 'Recency TB', 'Frequency TB', 'Monetary TB', 'Số KH']
     summary = summary.sort_values('Monetary TB', ascending=False)
 
-    logging.info(f"Đã phân khúc {len(rfm)} khách hàng thành {actual_clusters} nhóm")
+    summary.attrs['silhouette_score'] = round(sil_score, 4)
+    summary.attrs['silhouette_by_k'] = silhouette_by_k
+    summary.attrs['n_clusters'] = actual_clusters
+    logging.info(f"Đã phân khúc {len(rfm)} khách hàng thành {actual_clusters} nhóm (Silhouette={sil_score:.4f})")
     return rfm, summary
 
 
@@ -152,8 +192,7 @@ def customer_purchase_patterns(df):
 
     df_copy = df.copy()
     df_copy['Ngày bán'] = pd.to_datetime(df_copy['Ngày bán'], errors='coerce')
-    df_copy = df_copy.dropna(subset=['Mã khách hàng'])
-    df_copy = df_copy[df_copy['Mã khách hàng'].astype(str).str.strip() != '']
+    df_copy = _filter_valid_customers(df_copy)
 
     if df_copy.empty:
         return pd.DataFrame()
@@ -196,8 +235,7 @@ def customer_lifetime_value(df):
 
     df_copy = df.copy()
     df_copy['Ngày bán'] = pd.to_datetime(df_copy['Ngày bán'], errors='coerce')
-    df_copy = df_copy.dropna(subset=['Mã khách hàng'])
-    df_copy = df_copy[df_copy['Mã khách hàng'].astype(str).str.strip() != '']
+    df_copy = _filter_valid_customers(df_copy)
 
     if df_copy.empty:
         return pd.DataFrame()

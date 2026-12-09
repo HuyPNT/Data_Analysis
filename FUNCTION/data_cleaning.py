@@ -250,6 +250,11 @@ def normalize_data(df):
             'zalo pay': 'ZaloPay',
             'zalo': 'ZaloPay',
             'ví zalopay': 'ZaloPay',
+            'mobile wallet': 'Ví điện tử',
+            'mobile payment': 'Ví điện tử',
+            'e-wallet': 'Ví điện tử',
+            'online payment': 'Chuyển khoản',
+            'gift card': 'Thẻ quà tặng',
         }
 
         def _standardize_payment(val):

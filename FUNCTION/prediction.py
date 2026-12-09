@@ -56,9 +56,11 @@ def predict_revenue_linear(df: pd.DataFrame, months_ahead: int = 3) -> Tuple[pd.
             logger.warning("predict_revenue_linear: Không có dữ liệu hợp lệ sau khi làm sạch.")
             return empty_predictions, default_metrics
 
-        # Gom nhóm doanh thu theo tháng
+        # Gom nhóm doanh thu theo tháng kèm số giao dịch
         work_df['Period'] = work_df['Ngày bán'].dt.to_period('M')
-        monthly_rev = work_df.groupby('Period')['Thành tiền'].sum().reset_index()
+        monthly_rev = work_df.groupby('Period').agg(
+            **{'Thành tiền': ('Thành tiền', 'sum'), 'so_giao_dich': ('Thành tiền', 'count')}
+        ).reset_index()
         monthly_rev = monthly_rev.sort_values('Period').reset_index(drop=True)
         n_months = len(monthly_rev)
 
@@ -93,6 +95,61 @@ def predict_revenue_linear(df: pd.DataFrame, months_ahead: int = 3) -> Tuple[pd.
         # Huấn luyện mô hình Linear Regression hoặc sử dụng fallback
         if SKLEARN_AVAILABLE:
             try:
+                from sklearn.metrics import root_mean_squared_error
+            except ImportError:
+                root_mean_squared_error = lambda yt, yp: float(np.sqrt(np.mean((np.array(yt) - np.array(yp)) ** 2)))
+
+            try:
+                # Chia dữ liệu theo thời gian: 80% train, 20% test (không xáo trộn) để tránh leakage
+                split_idx = max(1, int(n_months * 0.8))
+                model_comparison = []
+                best_model_name = 'Linear Regression'
+                if split_idx < n_months and (n_months - split_idx) >= 1:
+                    # Tạo đặc trưng lag_1 và số giao dịch
+                    monthly_rev['lag_1'] = monthly_rev['Thành tiền'].shift(1).bfill()
+                    X_feat = np.column_stack([
+                        np.arange(1, n_months + 1),
+                        monthly_rev['so_giao_dich'].values,
+                        monthly_rev['lag_1'].values
+                    ])
+                    X_train, X_test = X_feat[:split_idx], X_feat[split_idx:]
+                    y_train, y_test = y_hist[:split_idx], y_hist[split_idx:]
+
+                    # Baseline: trung bình doanh thu các tháng trước (tập train)
+                    baseline_val = float(np.mean(y_train))
+                    y_base_pred = np.full_like(y_test, baseline_val, dtype=float)
+                    baseline_mae = float(mean_absolute_error(y_test, y_base_pred))
+                    baseline_rmse = float(np.sqrt(np.mean((y_test - y_base_pred) ** 2)))
+                    baseline_r2 = float(r2_score(y_test, y_base_pred)) if len(y_test) >= 2 else 0.0
+                    model_comparison.append({'Mô hình': 'Baseline (TB)', 'MAE': round(baseline_mae, 2), 'RMSE': round(baseline_rmse, 2), 'R²': round(baseline_r2, 4)})
+
+                    from sklearn.linear_model import Ridge
+                    from sklearn.ensemble import RandomForestRegressor
+                    from sklearn.preprocessing import StandardScaler
+                    from sklearn.pipeline import make_pipeline
+                    candidates = [
+                        ('Linear Regression', make_pipeline(StandardScaler(), LinearRegression())),
+                        ('Ridge Regression', make_pipeline(StandardScaler(), Ridge(alpha=1.0))),
+                        ('Random Forest', RandomForestRegressor(n_estimators=100, random_state=42)),
+                    ]
+                    best_mae = float('inf')
+                    mae = rmse = r2 = 0.0
+                    for name, m in candidates:
+                        m.fit(X_train, y_train)
+                        yp = m.predict(X_test)
+                        m_mae = float(mean_absolute_error(y_test, yp))
+                        m_rmse = float(np.sqrt(np.mean((y_test - yp) ** 2)))
+                        m_r2 = float(r2_score(y_test, yp)) if len(y_test) >= 2 else 0.0
+                        model_comparison.append({'Mô hình': name, 'MAE': round(m_mae, 2), 'RMSE': round(m_rmse, 2), 'R²': round(m_r2, 4)})
+                        if name == 'Linear Regression':
+                            mae, rmse, r2 = m_mae, m_rmse, m_r2
+                        if m_mae < best_mae:
+                            best_mae = m_mae
+                            best_model_name = name
+                else:
+                    mae = rmse = r2 = baseline_mae = baseline_rmse = 0.0
+
+                # Huấn luyện trên toàn bộ lịch sử để dự báo tương lai
                 model = LinearRegression()
                 model.fit(X_hist, y_hist)
                 y_pred_hist = model.predict(X_hist)
@@ -101,8 +158,14 @@ def predict_revenue_linear(df: pd.DataFrame, months_ahead: int = 3) -> Tuple[pd.
                 y_pred_future = model.predict(X_future)
                 y_pred_future = np.maximum(y_pred_future, 0.0)
 
-                r2 = float(r2_score(y_hist, y_pred_hist))
-                mae = float(mean_absolute_error(y_hist, y_pred_hist))
+                if split_idx >= n_months:
+                    r2 = float(r2_score(y_hist, y_pred_hist))
+                    mae = float(mean_absolute_error(y_hist, y_pred_hist))
+                    rmse = float(np.sqrt(np.mean((y_hist - y_pred_hist) ** 2)))
+                    baseline_val = float(np.mean(y_hist))
+                    baseline_mae = float(np.mean(np.abs(y_hist - baseline_val)))
+                    baseline_rmse = float(np.sqrt(np.mean((y_hist - baseline_val) ** 2)))
+
                 slope = float(model.coef_[0])
             except Exception as e:
                 logger.warning(f"Lỗi khi huấn luyện LinearRegression ({e}), chuyển sang trung bình đơn giản.")
@@ -111,6 +174,8 @@ def predict_revenue_linear(df: pd.DataFrame, months_ahead: int = 3) -> Tuple[pd.
                 y_pred_future = np.full(months_ahead, avg_rev)
                 r2 = 0.0
                 mae = float(np.mean(np.abs(y_hist - avg_rev)))
+                rmse = float(np.sqrt(np.mean((y_hist - avg_rev) ** 2)))
+                baseline_mae, baseline_rmse = mae, rmse
                 slope = 0.0
         else:
             avg_rev = float(np.mean(y_hist))
@@ -118,6 +183,8 @@ def predict_revenue_linear(df: pd.DataFrame, months_ahead: int = 3) -> Tuple[pd.
             y_pred_future = np.full(months_ahead, avg_rev)
             r2 = 0.0
             mae = float(np.mean(np.abs(y_hist - avg_rev)))
+            rmse = float(np.sqrt(np.mean((y_hist - avg_rev) ** 2)))
+            baseline_mae, baseline_rmse = mae, rmse
             slope = 0.0
 
         # Xác định xu hướng dựa trên độ dốc hồi quy tương đối
@@ -151,6 +218,11 @@ def predict_revenue_linear(df: pd.DataFrame, months_ahead: int = 3) -> Tuple[pd.
         metrics_dict = {
             'r2_score': round(r2, 4),
             'mae': round(mae, 2),
+            'rmse': round(rmse, 2),
+            'baseline_mae': round(baseline_mae, 2),
+            'baseline_rmse': round(baseline_rmse, 2),
+            'best_model': locals().get('best_model_name', 'Linear Regression'),
+            'model_comparison': locals().get('model_comparison', []),
             'trend': trend
         }
         return predictions_df, metrics_dict

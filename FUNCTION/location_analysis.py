@@ -41,7 +41,6 @@ REGION_MAP = {
     'Bạc Liêu': 'Miền Nam', 'Cà Mau': 'Miền Nam',
 }
 
-
 def classify_region(city):
     """Phân loại thành phố vào vùng miền."""
     if pd.isna(city):
@@ -49,21 +48,35 @@ def classify_region(city):
     city_str = str(city).strip()
     return REGION_MAP.get(city_str, 'Khác')
 
+def get_region_series(df):
+    """
+    Xác định cột vùng miền linh hoạt cho cả dataset Việt Nam (sales_data)
+    và dataset quốc tế (supermarket_data).
+    """
+    if 'Vùng miền' in df.columns and df['Vùng miền'].notna().any():
+        return df['Vùng miền'].fillna('Khác')
+    elif 'region' in df.columns and df['region'].notna().any():
+        return df['region'].fillna('Khác')
+    elif 'Thành phố' in df.columns and df['Thành phố'].notna().any():
+        return df['Thành phố'].apply(classify_region)
+    elif 'city' in df.columns and df['city'].notna().any():
+        return df['city'].apply(classify_region)
+    return pd.Series(['Khác'] * len(df), index=df.index)
 
 def revenue_by_region(df):
     """
-    Tính doanh thu theo vùng miền (Bắc - Trung - Nam).
+    Tính doanh thu theo vùng miền.
     Trả về DataFrame: Vùng miền, Doanh thu, Số giao dịch, Tỷ lệ (%).
     """
     if df.empty:
         return pd.DataFrame(columns=['Vùng miền', 'Doanh thu', 'Số giao dịch', 'Tỷ lệ (%)'])
 
     df_copy = df.copy()
-    df_copy['Vùng miền'] = df_copy['Thành phố'].apply(classify_region)
+    df_copy['Vùng miền'] = get_region_series(df_copy)
 
     result = df_copy.groupby('Vùng miền').agg(
         doanh_thu=('Thành tiền', 'sum'),
-        so_gd=('Mã giao dịch', 'nunique')
+        so_gd=('Mã giao dịch', 'nunique') if 'Mã giao dịch' in df_copy.columns else ('Thành tiền', 'count')
     ).reset_index()
 
     total_revenue = result['doanh_thu'].sum()
@@ -75,13 +88,12 @@ def revenue_by_region(df):
     logging.info(f"Phân tích doanh thu theo {len(result)} vùng miền")
     return result
 
-
 def popular_products_by_city(df, top_n=5):
     """
     Tìm top N sản phẩm phổ biến nhất tại mỗi thành phố.
     Trả về DataFrame: Thành phố, Tên mặt hàng, Số lượng, Xếp hạng.
     """
-    if df.empty:
+    if df.empty or 'Thành phố' not in df.columns or 'Tên mặt hàng' not in df.columns or 'Số lượng' not in df.columns:
         return pd.DataFrame(columns=['Thành phố', 'Tên mặt hàng', 'Số lượng', 'Xếp hạng'])
 
     product_by_city = df.groupby(['Thành phố', 'Tên mặt hàng'])['Số lượng'].sum().reset_index()
@@ -102,17 +114,16 @@ def popular_products_by_city(df, top_n=5):
     logging.info(f"Đã phân tích SP phổ biến cho {df['Thành phố'].nunique()} thành phố")
     return result
 
-
 def popular_products_by_region(df, top_n=5):
     """
     Tìm top N sản phẩm phổ biến nhất theo vùng miền.
     Trả về DataFrame: Vùng miền, Tên mặt hàng, Số lượng, Xếp hạng.
     """
-    if df.empty:
+    if df.empty or 'Tên mặt hàng' not in df.columns or 'Số lượng' not in df.columns:
         return pd.DataFrame(columns=['Vùng miền', 'Tên mặt hàng', 'Số lượng', 'Xếp hạng'])
 
     df_copy = df.copy()
-    df_copy['Vùng miền'] = df_copy['Thành phố'].apply(classify_region)
+    df_copy['Vùng miền'] = get_region_series(df_copy)
 
     product_by_region = df_copy.groupby(['Vùng miền', 'Tên mặt hàng'])['Số lượng'].sum().reset_index()
 
@@ -132,17 +143,16 @@ def popular_products_by_region(df, top_n=5):
     logging.info(f"Đã phân tích SP phổ biến cho {df_copy['Vùng miền'].nunique()} vùng miền")
     return result
 
-
 def payment_by_region(df):
     """
     Phân tích phương thức thanh toán theo vùng miền.
     Trả về DataFrame crosstab: Vùng miền vs các phương thức thanh toán.
     """
-    if df.empty:
+    if df.empty or 'Phương thức thanh toán' not in df.columns:
         return pd.DataFrame()
 
     df_copy = df.copy()
-    df_copy['Vùng miền'] = df_copy['Thành phố'].apply(classify_region)
+    df_copy['Vùng miền'] = get_region_series(df_copy)
 
     # Crosstab
     ct = pd.crosstab(df_copy['Vùng miền'], df_copy['Phương thức thanh toán'])
@@ -150,7 +160,6 @@ def payment_by_region(df):
 
     logging.info(f"Phân tích PT thanh toán cho {len(ct)} vùng miền")
     return ct
-
 
 def regional_comparison(df):
     """
@@ -161,26 +170,35 @@ def regional_comparison(df):
         return pd.DataFrame()
 
     df_copy = df.copy()
-    df_copy['Vùng miền'] = df_copy['Thành phố'].apply(classify_region)
+    df_copy['Vùng miền'] = get_region_series(df_copy)
 
     result_rows = []
     for region in df_copy['Vùng miền'].unique():
         region_data = df_copy[df_copy['Vùng miền'] == region]
 
-        doanh_thu = region_data['Thành tiền'].sum()
-        gia_tri_tb = region_data['Thành tiền'].mean()
+        doanh_thu = region_data['Thành tiền'].sum() if 'Thành tiền' in region_data.columns else 0
+        gia_tri_tb = region_data['Thành tiền'].mean() if 'Thành tiền' in region_data.columns else 0
 
         # Số khách hàng (bỏ NaN)
-        kh_data = region_data.dropna(subset=['Mã khách hàng'])
-        so_kh = kh_data['Mã khách hàng'].nunique() if not kh_data.empty else 0
+        if 'Mã khách hàng' in region_data.columns:
+            kh_data = region_data.dropna(subset=['Mã khách hàng'])
+            so_kh = kh_data['Mã khách hàng'].nunique() if not kh_data.empty else 0
+        else:
+            so_kh = 0
 
         # SP phổ biến nhất
-        sp_popular = region_data.groupby('Tên mặt hàng')['Số lượng'].sum()
-        sp_top = sp_popular.idxmax() if not sp_popular.empty else 'N/A'
+        if 'Tên mặt hàng' in region_data.columns and 'Số lượng' in region_data.columns:
+            sp_popular = region_data.groupby('Tên mặt hàng')['Số lượng'].sum()
+            sp_top = sp_popular.idxmax() if not sp_popular.empty else 'N/A'
+        else:
+            sp_top = 'N/A'
 
         # PT thanh toán phổ biến nhất
-        pt_popular = region_data['Phương thức thanh toán'].mode()
-        pt_top = pt_popular.iloc[0] if not pt_popular.empty else 'N/A'
+        if 'Phương thức thanh toán' in region_data.columns:
+            pt_popular = region_data['Phương thức thanh toán'].mode()
+            pt_top = pt_popular.iloc[0] if not pt_popular.empty else 'N/A'
+        else:
+            pt_top = 'N/A'
 
         result_rows.append({
             'Vùng miền': region,
@@ -192,7 +210,8 @@ def regional_comparison(df):
         })
 
     result = pd.DataFrame(result_rows)
-    result = result.sort_values('Doanh thu', ascending=False)
+    if 'Doanh thu' in result.columns:
+        result = result.sort_values('Doanh thu', ascending=False)
 
     logging.info(f"So sánh tổng hợp {len(result)} vùng miền")
     return result

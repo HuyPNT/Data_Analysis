@@ -16,18 +16,39 @@ if not logger.handlers:
 
 def _extract_baskets_series(df):
     """
-    Hàm nội bộ: Nhóm các giao dịch thành các giỏ hàng ảo theo ('Mã khách hàng', ngày bán).
+    Hàm nội bộ: Nhóm các giao dịch thành các giỏ hàng.
+    Hỗ trợ cả trường hợp có sẵn 'Mã giỏ hàng'/'basket_id' hoặc nhóm theo ('Mã khách hàng', ngày bán).
     Lọc bỏ các khách hàng vãng lai (NaN, KH_UNKNOWN) và chỉ giữ lại giỏ hàng có từ 2 sản phẩm trở lên.
-
-    Tham số:
-        df (pd.DataFrame): DataFrame dữ liệu giao dịch.
-
-    Trả về:
-        pd.Series: Series các danh sách sản phẩm theo từng giỏ hàng, hoặc Series rỗng.
     """
     if df is None or df.empty:
         return pd.Series(dtype=object)
 
+    if 'Tên mặt hàng' not in df.columns:
+        logger.warning("Thiếu cột bắt buộc 'Tên mặt hàng' để tạo giỏ hàng.")
+        return pd.Series(dtype=object)
+
+    # Trường hợp 1: Có sẵn cột giỏ hàng (như trong supermarket dataset)
+    basket_col = None
+    for b_c in ['Mã giỏ hàng', 'basket_id', 'cart_id']:
+        if b_c in df.columns:
+            basket_col = b_c
+            break
+
+    if basket_col:
+        valid_mask = df['Tên mặt hàng'].notna() & (df['Tên mặt hàng'].astype(str).str.strip() != '') & df[basket_col].notna()
+        df_valid = df[valid_mask].copy()
+        # Nếu quá nhiều mặt hàng (>150), lọc top 150 mặt hàng phổ biến nhất toàn bộ dataset TRƯỚC khi gom giỏ
+        item_counts = df_valid['Tên mặt hàng'].value_counts()
+        if len(item_counts) > 150:
+            top_items = set(item_counts.head(150).index)
+            df_valid = df_valid[df_valid['Tên mặt hàng'].isin(top_items)]
+        baskets = df_valid.groupby(basket_col)['Tên mặt hàng'].apply(lambda s: sorted(list(set(s))))
+        baskets = baskets[baskets.apply(len) >= 2]
+        if len(baskets) > 2000:
+            baskets = baskets.sample(n=2000, random_state=42)
+        return baskets
+
+    # Trường hợp 2: Nhóm ảo theo (Mã khách hàng, Ngày)
     required_cols = ['Mã khách hàng', 'Tên mặt hàng']
     for col in required_cols:
         if col not in df.columns:
@@ -73,6 +94,8 @@ def _extract_baskets_series(df):
 
     # Lọc giỏ hàng có từ 2 sản phẩm khác nhau trở lên
     baskets = baskets[baskets.apply(len) >= 2]
+    if len(baskets) > 2000:
+        baskets = baskets.sample(n=2000, random_state=42)
     return baskets
 
 
@@ -102,6 +125,18 @@ def prepare_baskets(df):
     basket_df = baskets_series.reset_index(name='items')
     basket_df['basket_id'] = range(len(basket_df))
     exploded = basket_df.explode('items').reset_index(drop=True)
+
+    # Nếu có quá nhiều loại mặt hàng (>150), giữ lại top 150 mặt hàng phổ biến nhất để tối ưu tốc độ Apriori
+    item_counts = exploded['items'].value_counts()
+    if len(item_counts) > 150:
+        top_items = set(item_counts.head(150).index)
+        exploded = exploded[exploded['items'].isin(top_items)]
+        basket_counts = exploded['basket_id'].value_counts()
+        valid_baskets = set(basket_counts[basket_counts >= 2].index)
+        exploded = exploded[exploded['basket_id'].isin(valid_baskets)]
+
+    if exploded.empty:
+        return pd.DataFrame()
 
     basket_encoded_df = pd.crosstab(exploded['basket_id'], exploded['items']).astype(bool)
     basket_encoded_df.columns.name = None
@@ -181,39 +216,49 @@ def generate_rules(df, min_support=0.01, min_confidence=0.3, min_lift=1.0):
         return pd.DataFrame(columns=columns_out)
 
     try:
-        from mlxtend.frequent_patterns import association_rules
+        from mlxtend.frequent_patterns import apriori, association_rules
     except ImportError:
         logger.error("Thư viện 'mlxtend' chưa được cài đặt.")
         return pd.DataFrame(columns=columns_out)
 
-    # Tìm tập phổ biến
-    frequent_itemsets = find_frequent_itemsets(df, min_support=min_support)
-    if frequent_itemsets.empty:
-        logger.info("Không có tập phổ biến nào để sinh luật kết hợp.")
+    # Chuẩn bị ma trận giỏ hàng 1 lần duy nhất
+    basket_encoded = prepare_baskets(df)
+    if basket_encoded.empty:
         return pd.DataFrame(columns=columns_out)
 
+    # Tự động nới ngưỡng nếu tập dữ liệu thưa (ít luật ở ngưỡng mặc định)
+    thresholds = [(min_support, min_confidence)]
+    for fallback in [(0.005, 0.15), (0.003, 0.05)]:
+        if fallback not in thresholds:
+            thresholds.append(fallback)
+
+    best_rules = pd.DataFrame(columns=columns_out)
+    used_sup, used_conf = min_support, min_confidence
+
     try:
-        # mlxtend yêu cầu DataFrame có cột 'support' và 'itemsets'
-        rules = association_rules(
-            frequent_itemsets,
-            metric='confidence',
-            min_threshold=min_confidence
-        )
+        for sup, conf in thresholds:
+            frequent_itemsets = apriori(basket_encoded, min_support=sup, use_colnames=True)
+            if frequent_itemsets is None or frequent_itemsets.empty:
+                continue
+            rules = association_rules(frequent_itemsets, metric='confidence', min_threshold=conf)
+            if rules is None or rules.empty:
+                continue
+            if 'lift' in rules.columns:
+                rules = rules[rules['lift'] >= min_lift]
+            if rules.empty:
+                continue
 
-        if rules is None or rules.empty:
-            logger.info("Không tìm thấy luật nào thỏa mãn min_confidence.")
+            if len(rules) > len(best_rules):
+                best_rules = rules.copy()
+                used_sup, used_conf = sup, conf
+            if len(best_rules) >= 5:
+                break
+
+        if best_rules.empty:
+            logger.info("Không tìm thấy luật nào thỏa mãn kể cả khi đã nới ngưỡng.")
             return pd.DataFrame(columns=columns_out)
 
-        # Lọc theo min_lift
-        if 'lift' in rules.columns:
-            rules = rules[rules['lift'] >= min_lift]
-
-        if rules.empty:
-            logger.info(f"Không có luật nào thỏa mãn min_lift >= {min_lift}.")
-            return pd.DataFrame(columns=columns_out)
-
-        # Sắp xếp giảm dần theo lift
-        rules = rules.sort_values(by='lift', ascending=False).reset_index(drop=True)
+        rules = best_rules.sort_values(by='lift', ascending=False).reset_index(drop=True)
 
         # Định dạng antecedents và consequents thành chuỗi thay vì frozenset
         def _format_itemset(itemset):
@@ -225,7 +270,9 @@ def generate_rules(df, min_support=0.01, min_confidence=0.3, min_lift=1.0):
         rules['consequents'] = rules['consequents'].apply(_format_itemset)
 
         result_df = rules[columns_out].copy()
-        logger.info(f"Sinh thành công {len(result_df)} luật kết hợp.")
+        result_df.attrs['used_support'] = used_sup
+        result_df.attrs['used_confidence'] = used_conf
+        logger.info(f"Sinh thành công {len(result_df)} luật kết hợp (min_support={used_sup}, min_confidence={used_conf}).")
         return result_df
 
     except Exception as e:

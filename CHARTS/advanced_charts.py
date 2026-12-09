@@ -3,13 +3,23 @@ import matplotlib.ticker as ticker
 import pandas as pd
 import numpy as np
 import logging
+from CHARTS.hover_helper import attach_point_hover, attach_bar_hover
+from CHARTS.currency_utils import get_currency_info, fmt_money_full, fmt_money_short, auto_scale_series
 
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
 
 # ============================================================
 #  Cấu hình chung
 # ============================================================
-plt.rcParams['font.size'] = 10
+plt.rcParams.update({
+    'font.size': 8,
+    'axes.titlesize': 9.5,
+    'axes.labelsize': 8,
+    'xtick.labelsize': 7.5,
+    'ytick.labelsize': 7.5,
+    'legend.fontsize': 7.5,
+    'figure.titlesize': 11,
+})
 COLORS = {
     'primary': '#2196F3',
     'success': '#4CAF50',
@@ -41,16 +51,17 @@ def plot_data_quality_report(df):
     from FUNCTION.data_cleaning import data_quality_report
     report = data_quality_report(df)
 
-    fig = plt.figure(figsize=(13.5, 6))
-    fig.suptitle('Báo Cáo Chất Lượng Dữ Liệu', fontsize=14, fontweight='bold')
-    gs = fig.add_gridspec(2, 2, width_ratios=[1.3, 1], hspace=0.38, wspace=0.32)
+    fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(9.2, 10.5))
+    fig.suptitle('Báo Cáo Chất Lượng Dữ Liệu', fontsize=11, fontweight='bold')
 
-    # 1. Số giá trị duy nhất theo từng cột (Unique values - Horizontal bar chart bên trái)
-    ax1 = fig.add_subplot(gs[:, 0])
+    # 1. Số giá trị duy nhất theo từng cột (Unique values)
     if report.get('unique_values'):
         uv_series = pd.Series(report['unique_values']).sort_values(ascending=True)
+        # Giới hạn tối đa 15 cột để chữ không bao giờ bị đè lên nhau
+        if len(uv_series) > 15:
+            uv_series = uv_series.tail(15)
         colors_uv = [COLORS['primary'] if v > 10 else COLORS['teal'] for v in uv_series.values]
-        bars1 = ax1.barh(uv_series.index, uv_series.values, color=colors_uv, alpha=0.85, height=0.6)
+        bars1 = ax1.barh(uv_series.index, uv_series.values, color=colors_uv, alpha=0.85, height=0.55)
         ax1.set_title('Số giá trị duy nhất theo cột (Unique Values)', fontsize=11, fontweight='bold')
         ax1.set_xlabel('Số lượng giá trị duy nhất', fontsize=9)
         max_uv = uv_series.max() if not uv_series.empty else 1
@@ -59,13 +70,12 @@ def plot_data_quality_report(df):
                      bar.get_y() + bar.get_height() / 2,
                      f'{val:,}',
                      va='center', fontsize=8.5, fontweight='bold', color='#2c3e50')
-        ax1.set_xlim(0, max_uv * 1.18)
+        ax1.set_xlim(0, max_uv * 1.25)
     else:
         ax1.text(0.5, 0.5, 'Không có dữ liệu unique values', ha='center', va='center')
         ax1.axis('off')
 
-    # 2. Giá trị thiếu theo từng cột (Missing values - Top right)
-    ax2 = fig.add_subplot(gs[0, 1])
+    # 2. Giá trị thiếu theo từng cột (Missing values)
     missing_dict = report.get('missing_values', {})
     if missing_dict:
         mv_series = pd.Series(missing_dict).sort_values(ascending=True)
@@ -78,8 +88,14 @@ def plot_data_quality_report(df):
             ax2.set_xlabel('Tỷ lệ hoàn chỉnh (%)', fontsize=9)
             ax2.set_title('Tình trạng giá trị khuyết thiếu (Missing Values)', fontsize=11, fontweight='bold')
         else:
+            # Lọc các cột có giá trị thiếu trước, nếu ít hơn 15 thì hiển thị tối đa 15
+            missing_only = mv_series[mv_series > 0]
+            if len(missing_only) > 0 and len(missing_only) <= 15:
+                mv_series = missing_only
+            elif len(mv_series) > 15:
+                mv_series = mv_series.tail(15)
             colors_mv = [COLORS['danger'] if v > 0 else COLORS['success'] for v in mv_series.values]
-            bars2 = ax2.barh(mv_series.index, mv_series.values, color=colors_mv, alpha=0.85, height=0.6)
+            bars2 = ax2.barh(mv_series.index, mv_series.values, color=colors_mv, alpha=0.85, height=0.55)
             ax2.set_title('Số lượng giá trị thiếu theo cột', fontsize=11, fontweight='bold')
             ax2.set_xlabel('Số lượng dòng thiếu', fontsize=9)
             max_mv = max(mv_series.max(), 1)
@@ -88,12 +104,11 @@ def plot_data_quality_report(df):
                          bar.get_y() + bar.get_height() / 2,
                          f'{val:,}',
                          va='center', fontsize=8, color='#c0392b' if val > 0 else '#27ae60')
-            ax2.set_xlim(0, max_mv * 1.2)
+            ax2.set_xlim(0, max_mv * 1.25)
     else:
         ax2.axis('off')
 
-    # 3. Phân bổ kiểu dữ liệu (Data types - Bottom right)
-    ax3 = fig.add_subplot(gs[1, 1])
+    # 3. Phân bổ kiểu dữ liệu (Data types)
     if report.get('data_types'):
         dtype_counts = {}
         for dt in report['data_types'].values():
@@ -115,6 +130,7 @@ def plot_data_quality_report(df):
     else:
         ax3.axis('off')
 
+    fig.tight_layout(rect=[0, 0, 1, 0.97])
     return fig
 
 
@@ -125,17 +141,18 @@ def plot_outliers(df):
 
     from FUNCTION.data_cleaning import detect_outliers_iqr
     outliers, lower, upper = detect_outliers_iqr(df, 'Thành tiền')
+    curr_sym, curr_label, is_usd = get_currency_info(df)
 
-    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
-    fig.suptitle('Phát hiện Giá trị Ngoại lệ (Outliers)', fontsize=14, fontweight='bold')
+    fig, axes = plt.subplots(2, 1, figsize=(9.2, 8.0))
+    fig.suptitle('Phát hiện Giá trị Ngoại lệ (Outliers)', fontsize=11, fontweight='bold')
 
     # Box plot
     ax = axes[0]
     ax.boxplot(df['Thành tiền'].dropna(), vert=True, patch_artist=True,
                boxprops=dict(facecolor=COLORS['info'], alpha=0.7))
     ax.set_title('Box Plot - Thành tiền')
-    ax.set_ylabel('VNĐ')
-    ax.yaxis.set_major_formatter(ticker.FuncFormatter(_fmt_vnd))
+    ax.set_ylabel(curr_label)
+    ax.yaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f'{x:,.0f}' if not is_usd or abs(x) >= 100 else f'{x:,.1f}'))
 
     # Scatter plot
     ax = axes[1]
@@ -145,12 +162,20 @@ def plot_outliers(df):
     if not outliers.empty:
         ax.scatter(outliers.index, outliers['Thành tiền'], alpha=0.7,
                    color=COLORS['danger'], label=f'Outlier ({len(outliers)})', s=20)
-    ax.axhline(upper, color=COLORS['warning'], linestyle='--', label=f'Ngưỡng trên: {upper:,.0f}')
-    ax.axhline(lower, color=COLORS['warning'], linestyle='--', label=f'Ngưỡng dưới: {lower:,.0f}')
+    ax.axhline(upper, color=COLORS['warning'], linestyle='--', label=f'Ngưỡng trên: {fmt_money_full(upper, is_usd)}')
+    ax.axhline(lower, color=COLORS['warning'], linestyle='--', label=f'Ngưỡng dưới: {fmt_money_full(lower, is_usd)}')
     ax.set_title('Phân bố Thành tiền')
-    ax.set_ylabel('VNĐ')
+    ax.set_ylabel(curr_label)
     ax.legend(fontsize=8)
-    ax.yaxis.set_major_formatter(ticker.FuncFormatter(_fmt_vnd))
+    ax.yaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f'{x:,.0f}' if not is_usd or abs(x) >= 100 else f'{x:,.1f}'))
+
+    # Tooltip khi đưa chuột vào điểm tròn (hiển thị Thành tiền + Ngày bán)
+    date_map = None
+    if 'Ngày bán' in df.columns:
+        dt_s = pd.to_datetime(df['Ngày bán'], errors='coerce').dt.strftime('%d/%m/%Y')
+        date_map = dt_s.to_dict()
+    attach_point_hover(fig, ax, x_labels=date_map, y_prefix="Thành tiền",
+                       x_prefix="Ngày bán", y_fmt=lambda v: fmt_money_full(v, is_usd))
 
     fig.tight_layout()
     return fig
@@ -161,41 +186,62 @@ def plot_outliers(df):
 # ============================================================
 
 def plot_association_rules(df):
-    """Biểu đồ luật kết hợp - scatter plot Support vs Confidence, sized by Lift."""
+    """Gộp 2 biểu đồ xếp dọc: Luật kết hợp (Apriori) và Top cặp sản phẩm hay mua cùng."""
     if df.empty:
         return None
     try:
-        from FUNCTION.association_rules import generate_rules
+        from FUNCTION.association_rules import generate_rules, get_top_product_pairs
         rules = generate_rules(df)
-        if rules is None or rules.empty:
-            fig, ax = plt.subplots(figsize=(10, 6))
-            ax.text(0.5, 0.5, 'Không tìm thấy luật kết hợp nào.\nThử giảm min_support hoặc min_confidence.',
-                    ha='center', va='center', fontsize=12)
-            ax.set_title('Luật Kết hợp (Association Rules)')
-            ax.axis('off')
-            return fig
+        pairs = get_top_product_pairs(df, top_n=10)
 
-        fig, ax = plt.subplots(figsize=(10, 7))
-        scatter = ax.scatter(
-            rules['support'], rules['confidence'],
-            s=rules['lift'] * 80, c=rules['lift'],
-            cmap='YlOrRd', alpha=0.7, edgecolors='gray'
-        )
-        plt.colorbar(scatter, ax=ax, label='Lift')
-        ax.set_xlabel('Support')
-        ax.set_ylabel('Confidence')
-        ax.set_title('Luật Kết hợp: Support vs Confidence (kích thước = Lift)')
+        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(9.2, 8.6))
+        fig.suptitle('Phân Tích Giỏ Hàng & Mua Kèm (Apriori)', fontsize=11.5, fontweight='bold')
 
-        # Ghi chú top 5 rules
-        top_rules = rules.nlargest(5, 'lift')
-        for _, row in top_rules.iterrows():
-            ax.annotate(
-                f"{row['antecedents']} → {row['consequents']}",
-                (row['support'], row['confidence']),
-                fontsize=7, alpha=0.8,
-                textcoords="offset points", xytext=(5, 5)
-            )
-        fig.tight_layout()
+        # 1. Biểu đồ trên: Top luật kết hợp theo độ tin cậy (Confidence %)
+        if rules is not None and not rules.empty:
+            top_r = rules.head(10).copy()
+            r_labels = [f"{r['antecedents']} → {r['consequents']}" for _, r in top_r.iterrows()]
+            r_conf = top_r['confidence'].values * 100
+            bars1 = ax1.barh(range(len(r_labels)), r_conf, color=COLORS['primary'], alpha=0.85)
+            ax1.set_yticks(range(len(r_labels)))
+            ax1.set_yticklabels(r_labels, fontsize=8)
+            ax1.set_xlabel('Độ tin cậy - Confidence (%)')
+            sup_used = rules.attrs.get('used_support', 0.01)
+            conf_used = rules.attrs.get('used_confidence', 0.3)
+            ax1.set_title(f'Top Luật Kết Hợp (min_support={sup_used}, min_conf={conf_used})', fontsize=10, fontweight='bold')
+            ax1.invert_yaxis()
+            max_c = float(r_conf.max()) if len(r_conf) > 0 else 100.0
+            for bar, (_, r) in zip(bars1, top_r.iterrows()):
+                ax1.text(bar.get_width() + max_c * 0.02, bar.get_y() + bar.get_height() / 2,
+                         f"{r['confidence']*100:.1f}% (Lift {r['lift']:.2f})",
+                         va='center', fontsize=8, fontweight='bold', color='#1e3a8a')
+            ax1.set_xlim(0, max_c * 1.28)
+        else:
+            ax1.text(0.5, 0.5, 'Chưa đủ giỏ hàng lặp lại để sinh luật Apriori.\nXem bảng cặp sản phẩm hay mua cùng ở bên dưới.',
+                     ha='center', va='center', fontsize=10, color='#475569')
+            ax1.set_title('Luật Kết Hợp (Apriori)', fontsize=10, fontweight='bold')
+            ax1.axis('off')
+
+        # 2. Biểu đồ dưới: Top 10 cặp sản phẩm hay mua cùng
+        if pairs is not None and not pairs.empty:
+            p_labels = [f"{r.iloc[0]} + {r.iloc[1]}" for _, r in pairs.iterrows()]
+            p_vals = pairs.iloc[:, 2].values
+            bars2 = ax2.barh(range(len(p_labels)), p_vals, color=COLORS['teal'], alpha=0.85)
+            ax2.set_yticks(range(len(p_labels)))
+            ax2.set_yticklabels(p_labels, fontsize=8)
+            ax2.set_xlabel('Số lần mua cùng trong giỏ')
+            ax2.set_title('Top 10 Cặp Sản Phẩm Hay Mua Cùng Nhau', fontsize=10, fontweight='bold')
+            ax2.invert_yaxis()
+            max_p = float(p_vals.max()) if len(p_vals) > 0 else 1.0
+            for bar, val in zip(bars2, p_vals):
+                ax2.text(bar.get_width() + max_p * 0.02, bar.get_y() + bar.get_height() / 2,
+                         f'{int(val):,} lần', va='center', fontsize=8, fontweight='bold', color='#0f766e')
+            ax2.set_xlim(0, max_p * 1.18)
+        else:
+            ax2.text(0.5, 0.5, 'Không có dữ liệu cặp sản phẩm mua cùng.', ha='center', va='center')
+            ax2.axis('off')
+
+        fig.tight_layout(rect=[0, 0, 1, 0.96])
         return fig
     except Exception as e:
         logging.error(f"Lỗi tạo biểu đồ association rules: {e}")
@@ -286,13 +332,13 @@ def plot_payment_methods(df):
     if df_copy.empty:
         return None
 
-    fig, axes = plt.subplots(1, 2, figsize=(13, 5.5))
-    fig.suptitle('Phân Tích Phương Thức Thanh Toán', fontsize=14, fontweight='bold')
+    fig, axes = plt.subplots(2, 1, figsize=(9.2, 8.0))
+    fig.suptitle('Phân Tích Phương Thức Thanh Toán', fontsize=11, fontweight='bold')
 
     # 1. Tỷ lệ số lượt giao dịch (Donut / Pie chart)
     ax1 = axes[0]
     counts = df_copy['Phương thức thanh toán'].value_counts()
-    colors = PALETTE[:len(counts)]
+    colors = [PALETTE[i % len(PALETTE)] for i in range(len(counts))]
     wedges, texts, autotexts = ax1.pie(
         counts.values,
         labels=counts.index,
@@ -307,20 +353,21 @@ def plot_payment_methods(df):
         at.set_fontweight('bold')
     ax1.set_title('Tỷ lệ số lượt giao dịch (%)', fontsize=11, fontweight='bold')
 
-    # 2. Doanh thu theo phương thức thanh toán (Triệu VNĐ)
+    # 2. Doanh thu theo phương thức thanh toán
     ax2 = axes[1]
+    _, _, is_usd = get_currency_info(df)
     rev = df_copy.groupby('Phương thức thanh toán')['Thành tiền'].sum().reindex(counts.index)
-    rev_million = rev / 1e6
-    bars = ax2.barh(rev.index, rev_million, color=colors, alpha=0.85, edgecolor='gray', height=0.55)
-    ax2.set_xlabel('Doanh thu (Triệu VNĐ)', fontsize=9)
-    ax2.set_title('Doanh thu theo phương thức thanh toán (Triệu VNĐ)', fontsize=11, fontweight='bold')
+    rev_scaled, unit_title, suffix, fmt_s = auto_scale_series(rev, is_usd)
+    bars = ax2.barh(rev.index, rev_scaled, color=colors, alpha=0.85, edgecolor='gray', height=0.55)
+    ax2.set_xlabel(f'Doanh thu ({unit_title})', fontsize=9)
+    ax2.set_title(f'Doanh thu theo phương thức thanh toán ({unit_title})', fontsize=11, fontweight='bold')
     ax2.invert_yaxis()
 
-    max_val = rev_million.max() if not rev_million.empty else 1
-    for bar, val in zip(bars, rev_million):
+    max_val = rev_scaled.max() if not rev_scaled.empty else 1
+    for bar, val in zip(bars, rev_scaled):
         ax2.text(bar.get_width() + (max_val * 0.02),
                  bar.get_y() + bar.get_height() / 2,
-                 f'{val:,.1f} Tr',
+                 f'{fmt_s.format(val)} {suffix}',
                  va='center', fontsize=9, fontweight='bold', color='#2c3e50')
 
     ax2.set_xlim(0, max_val * 1.2)
@@ -342,30 +389,32 @@ def plot_rfm_analysis(df):
         if rfm is None or rfm.empty:
             return None
 
-        fig, axes = plt.subplots(1, 3, figsize=(14, 5))
-        fig.suptitle('Phân tích RFM - Khách hàng', fontsize=14, fontweight='bold')
+        fig, axes = plt.subplots(3, 1, figsize=(9.2, 10.5))
+        fig.suptitle('Phân tích RFM - Khách hàng', fontsize=11, fontweight='bold')
 
-        # Recency
+        # Recency (chỉ đặt nhãn trục Y đại diện ở biểu đồ đầu tiên)
         axes[0].hist(rfm['Recency'], bins=20, color=COLORS['primary'], alpha=0.75, edgecolor='white')
-        axes[0].set_title('Recency (Ngày mua gần nhất)', fontsize=11, fontweight='bold')
-        axes[0].set_xlabel('Số ngày', fontsize=9)
-        axes[0].set_ylabel('Số khách hàng', fontsize=9)
+        axes[0].set_title('Recency (Ngày mua gần nhất)', fontsize=9.5, fontweight='bold')
+        axes[0].set_xlabel('Số ngày', fontsize=8.5)
+        axes[0].set_ylabel('Số khách hàng', fontsize=8.5)
+        attach_bar_hover(fig, axes[0], val_prefix="Số khách hàng", label_prefix="Khoảng ngày", val_fmt=lambda v: f"{v:,.0f} KH")
 
         # Frequency
         axes[1].hist(rfm['Frequency'], bins=20, color=COLORS['success'], alpha=0.75, edgecolor='white')
-        axes[1].set_title('Frequency (Tần suất mua hàng)', fontsize=11, fontweight='bold')
-        axes[1].set_xlabel('Số đơn hàng', fontsize=9)
-        axes[1].set_ylabel('Số khách hàng', fontsize=9)
+        axes[1].set_title('Frequency (Tần suất mua hàng)', fontsize=9.5, fontweight='bold')
+        axes[1].set_xlabel('Số đơn hàng', fontsize=8.5)
+        attach_bar_hover(fig, axes[1], val_prefix="Số khách hàng", label_prefix="Khoảng số đơn", val_fmt=lambda v: f"{v:,.0f} KH")
 
-        # Monetary (Triệu VNĐ)
-        monetary_m = rfm['Monetary'] / 1e6
-        axes[2].hist(monetary_m, bins=20, color=COLORS['warning'], alpha=0.75, edgecolor='white')
-        axes[2].set_title('Monetary (Triệu VNĐ)', fontsize=11, fontweight='bold')
-        axes[2].set_xlabel('Tổng chi tiêu (Triệu VNĐ)', fontsize=9)
-        axes[2].set_ylabel('Số khách hàng', fontsize=9)
-        axes[2].xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f'{x:.1f}'))
+        # Monetary (tự động chọn thang đo theo VNĐ / USD)
+        _, _, is_usd = get_currency_info(df)
+        monetary_scaled, unit_title, suffix_m, fmt_s = auto_scale_series(rfm['Monetary'], is_usd)
+        axes[2].hist(monetary_scaled, bins=20, color=COLORS['warning'], alpha=0.75, edgecolor='white')
+        axes[2].set_title(f'Monetary ({unit_title})', fontsize=9.5, fontweight='bold')
+        axes[2].set_xlabel(f'Tổng chi tiêu ({unit_title})', fontsize=8.5)
+        axes[2].xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: fmt_s.format(x)))
+        attach_bar_hover(fig, axes[2], val_prefix="Số khách hàng", label_prefix=f"Khoảng ({suffix_m})", val_fmt=lambda v: f"{v:,.0f} KH")
 
-        fig.tight_layout()
+        fig.tight_layout(rect=[0, 0, 1, 0.97])
         return fig
     except Exception as e:
         logging.error(f"Lỗi tạo biểu đồ RFM: {e}")
@@ -382,8 +431,8 @@ def plot_customer_segments(df):
         if rfm_seg is None or rfm_seg.empty:
             return None
 
-        fig, axes = plt.subplots(1, 2, figsize=(13, 5.5))
-        fig.suptitle('Phân khúc Khách hàng (K-Means)', fontsize=14, fontweight='bold')
+        fig, axes = plt.subplots(2, 1, figsize=(9.2, 8.0))
+        fig.suptitle('Phân khúc Khách hàng (K-Means)', fontsize=11, fontweight='bold')
 
         # Pie chart phân bổ
         ax = axes[0]
@@ -398,20 +447,23 @@ def plot_customer_segments(df):
             seg_names = summary.iloc[:, 0]
             monetary_col = [c for c in summary.columns if 'Monetary' in c or 'monetary' in c.lower() or 'DT' in c]
             if monetary_col:
+                _, _, is_usd = get_currency_info(df)
                 vals = summary[monetary_col[0]]
-                vals_m = vals / 1e6
-                bars = ax.bar(seg_names, vals_m, color=PALETTE[:len(seg_names)], width=0.55)
-                ax.set_title('Chi tiêu trung bình theo phân khúc (Triệu VNĐ)', fontsize=11, fontweight='bold')
-                ax.set_ylabel('Triệu VNĐ', fontsize=9)
-                ax.yaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f'{x:.1f}'))
-                max_v = vals_m.max() if not vals_m.empty else 1
-                for bar, val in zip(bars, vals_m):
+                vals_scaled, unit_title, suffix, fmt_s = auto_scale_series(vals, is_usd)
+                bars = ax.bar(seg_names, vals_scaled, color=PALETTE[:len(seg_names)], width=0.55)
+                ax.set_title(f'Chi tiêu trung bình theo phân khúc ({unit_title})', fontsize=11, fontweight='bold')
+                ax.set_ylabel(unit_title, fontsize=9)
+                ax.yaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: fmt_s.format(x)))
+                max_v = vals_scaled.max() if not vals_scaled.empty else 1
+                for bar, val in zip(bars, vals_scaled):
                     ax.text(bar.get_x() + bar.get_width() / 2,
                             bar.get_height() + (max_v * 0.02),
-                            f'{val:.2f} Tr',
+                            f'{fmt_s.format(val)} {suffix}',
                             ha='center', va='bottom', fontsize=8.5, fontweight='bold')
                 ax.set_ylim(0, max_v * 1.18)
                 ax.tick_params(axis='x', rotation=15)
+                attach_bar_hover(fig, ax, labels=list(seg_names), val_prefix="Chi tiêu TB",
+                                 label_prefix="Phân khúc", val_fmt=lambda v: f"{fmt_s.format(v)} {suffix}")
             else:
                 ax.text(0.5, 0.5, 'Không có dữ liệu monetary', ha='center', va='center')
                 ax.axis('off')
@@ -436,37 +488,42 @@ def plot_customer_value(df):
         if clv is None or clv.empty:
             return None
 
-        fig, axes = plt.subplots(1, 2, figsize=(13, 5.5))
-        fig.suptitle('Giá trị Vòng đời Khách hàng (CLV)', fontsize=14, fontweight='bold')
+        fig, axes = plt.subplots(2, 1, figsize=(9.2, 8.0))
+        fig.suptitle('Giá trị Vòng đời Khách hàng (CLV)', fontsize=11, fontweight='bold')
 
-        # 1. Distribution (Triệu VNĐ)
+        # 1. Distribution
         ax = axes[0]
+        _, _, is_usd = get_currency_info(df)
         monetary_col = clv.columns[1]  # Tổng DT
-        dt_trieu = clv[monetary_col] / 1e6
-        ax.hist(dt_trieu, bins=25, color=COLORS['info'], alpha=0.75, edgecolor='white')
-        ax.set_title('Phân bổ Tổng doanh thu KH (Triệu VNĐ)', fontsize=11, fontweight='bold')
-        ax.set_xlabel('Doanh thu (Triệu VNĐ)', fontsize=9)
+        dt_scaled, unit_title, suffix, fmt_s = auto_scale_series(clv[monetary_col], is_usd)
+        ax.hist(dt_scaled, bins=25, color=COLORS['info'], alpha=0.75, edgecolor='white')
+        ax.set_title(f'Phân bổ Tổng doanh thu KH ({unit_title})', fontsize=11, fontweight='bold')
+        ax.set_xlabel(f'Doanh thu ({unit_title})', fontsize=9)
         ax.set_ylabel('Số khách hàng', fontsize=9)
-        ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f'{x:.1f}'))
+        ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: fmt_s.format(x)))
+        attach_bar_hover(fig, ax, val_prefix="Số khách hàng", label_prefix=f"Khoảng DT ({suffix})", val_fmt=lambda v: f"{v:,.0f} KH")
 
-        # 2. Top 10 customers (Triệu VNĐ)
+        # 2. Top 10 customers
         ax = axes[1]
         top10 = clv.nlargest(10, monetary_col).copy()
-        top10_m = top10[monetary_col] / 1e6
-        bars = ax.barh(top10.iloc[:, 0].astype(str), top10_m,
+        top10_s, unit_t10, suf_t10, fmt_t10 = auto_scale_series(top10[monetary_col], is_usd)
+        bars = ax.barh(top10.iloc[:, 0].astype(str), top10_s,
                        color=COLORS['success'], alpha=0.85, edgecolor='gray', height=0.6)
         ax.set_title('Top 10 Khách hàng giá trị nhất', fontsize=11, fontweight='bold')
-        ax.set_xlabel('Tổng doanh thu (Triệu VNĐ)', fontsize=9)
-        ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f'{x:.1f}'))
+        ax.set_xlabel(f'Tổng doanh thu ({unit_t10})', fontsize=9)
+        ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: fmt_t10.format(x)))
         ax.invert_yaxis()
 
-        max_val = top10_m.max() if not top10_m.empty else 1
-        for bar, val in zip(bars, top10_m):
+        max_val = top10_s.max() if not top10_s.empty else 1
+        for bar, val in zip(bars, top10_s):
             ax.text(bar.get_width() + (max_val * 0.02),
                     bar.get_y() + bar.get_height() / 2,
-                    f'{val:.2f} Tr',
+                    f'{fmt_t10.format(val)} {suf_t10}',
                     va='center', fontsize=8.5, fontweight='bold', color='#1b5e20')
         ax.set_xlim(0, max_val * 1.18)
+        attach_bar_hover(fig, ax, labels=top10.iloc[:, 0].astype(str).tolist(),
+                         val_prefix="Tổng doanh thu", label_prefix="Mã khách hàng",
+                         val_fmt=lambda v: f"{fmt_t10.format(v)} {suf_t10}", horizontal=True)
 
         fig.tight_layout()
         return fig
@@ -489,34 +546,34 @@ def plot_revenue_by_region(df):
         if region_data is None or region_data.empty:
             return None
 
-        fig, axes = plt.subplots(1, 2, figsize=(13, 6))
-        fig.suptitle('Doanh thu theo Vùng miền', fontsize=14, fontweight='bold')
+        fig, axes = plt.subplots(2, 1, figsize=(9.2, 8.0))
+        fig.suptitle('Doanh thu theo Vùng miền', fontsize=11, fontweight='bold')
 
         # Bar chart
         ax = axes[0]
+        _, curr_label, is_usd = get_currency_info(df)
         regions = region_data.iloc[:, 0]
         revenue = region_data['Doanh thu']
-        bars = ax.bar(regions, revenue, color=[COLORS['primary'], COLORS['success'], COLORS['warning']][:len(regions)])
+        reg_colors = [PALETTE[i % len(PALETTE)] for i in range(len(regions))]
+        bars = ax.bar(regions, revenue, color=reg_colors)
         ax.set_title('Doanh thu')
-        ax.set_ylabel('VNĐ')
+        ax.set_ylabel(curr_label)
         ax.yaxis.set_major_formatter(ticker.FuncFormatter(_fmt_vnd))
         for bar, val in zip(bars, revenue):
             ax.text(bar.get_x() + bar.get_width()/2, bar.get_height(),
-                    f'{val:,.0f}', ha='center', va='bottom', fontsize=8)
+                    fmt_money_short(val, is_usd), ha='center', va='bottom', fontsize=8)
 
         # Pie chart tỷ lệ
         ax = axes[1]
         if 'Tỷ lệ (%)' in region_data.columns:
             ax.pie(region_data['Tỷ lệ (%)'], labels=regions, autopct='%1.1f%%',
-                   colors=[COLORS['primary'], COLORS['success'], COLORS['warning']][:len(regions)],
-                   startangle=90)
+                   colors=reg_colors, startangle=90)
         else:
             ax.pie(revenue, labels=regions, autopct='%1.1f%%',
-                   colors=[COLORS['primary'], COLORS['success'], COLORS['warning']][:len(regions)],
-                   startangle=90)
+                   colors=reg_colors, startangle=90)
         ax.set_title('Tỷ lệ doanh thu')
 
-        fig.tight_layout()
+        fig.tight_layout(rect=[0, 0, 1, 0.97])
         return fig
     except Exception as e:
         logging.error(f"Lỗi tạo biểu đồ revenue by region: {e}")
@@ -535,12 +592,13 @@ def plot_products_by_region(df):
 
         regions = prod_data.iloc[:, 0].unique()
         n_regions = len(regions)
-        fig, axes = plt.subplots(1, n_regions, figsize=(5 * n_regions, 6))
+        fig, axes = plt.subplots(n_regions, 1, figsize=(9.2, max(4.2, 3.6 * n_regions)))
         if n_regions == 1:
             axes = [axes]
-        fig.suptitle('Top 5 Sản phẩm phổ biến theo Vùng miền', fontsize=14, fontweight='bold')
+        fig.suptitle('Top 5 Sản phẩm phổ biến theo Vùng miền', fontsize=11, fontweight='bold')
 
-        for ax, region, color in zip(axes, regions, [COLORS['primary'], COLORS['success'], COLORS['warning']]):
+        for idx, (ax, region) in enumerate(zip(axes, regions)):
+            color = PALETTE[idx % len(PALETTE)]
             region_prods = prod_data[prod_data.iloc[:, 0] == region]
             names = region_prods.iloc[:, 1]
             qty = region_prods.iloc[:, 2]
@@ -551,7 +609,7 @@ def plot_products_by_region(df):
             ax.set_xlabel('Số lượng')
             ax.invert_yaxis()
 
-        fig.tight_layout()
+        fig.tight_layout(rect=[0, 0, 1, 0.97])
         return fig
     except Exception as e:
         logging.error(f"Lỗi tạo biểu đồ products by region: {e}")
@@ -604,7 +662,7 @@ def plot_predict_ml(df):
         if predictions is None or predictions.empty:
             return None
 
-        fig, ax = plt.subplots(figsize=(12, 6))
+        fig, ax = plt.subplots(figsize=(9.2, 5.2))
 
         months = predictions['Tháng'].astype(str)
         actual = predictions['Doanh thu thực tế']
@@ -627,10 +685,11 @@ def plot_predict_ml(df):
                             predicted[mask_future] * 1.1,
                             color=COLORS['danger'], alpha=0.1, label='Khoảng dự đoán (±10%)')
 
+        _, curr_label, is_usd = get_currency_info(df)
         ax.set_title(f"Dự đoán Doanh thu (R² = {metrics.get('r2_score', 0):.3f})",
                      fontsize=14, fontweight='bold')
         ax.set_xlabel('Tháng')
-        ax.set_ylabel('Doanh thu (VNĐ)')
+        ax.set_ylabel(f'Doanh thu ({curr_label})')
         ax.legend()
         ax.tick_params(axis='x', rotation=45)
         ax.yaxis.set_major_formatter(ticker.FuncFormatter(_fmt_vnd))
@@ -640,6 +699,9 @@ def plot_predict_ml(df):
         ax.annotate(f"Xu hướng: {trend}", xy=(0.02, 0.95), xycoords='axes fraction',
                     fontsize=11, fontweight='bold',
                     color=COLORS['success'] if 'Tăng' in str(trend) else COLORS['danger'])
+
+        attach_point_hover(fig, ax, x_labels=months.tolist(), y_prefix="Doanh thu",
+                           x_prefix="Tháng/Năm", y_fmt=lambda v: fmt_money_full(v, is_usd))
 
         fig.tight_layout()
         return fig
@@ -658,7 +720,7 @@ def plot_product_trends(df):
         if trends is None or trends.empty:
             return None
 
-        fig, ax = plt.subplots(figsize=(11, 7))
+        fig, ax = plt.subplots(figsize=(9.2, 5.5))
 
         products = trends.iloc[:, 0]
         change_col = [c for c in trends.columns if 'thay đổi' in c.lower() or '%' in c]
@@ -676,10 +738,19 @@ def plot_product_trends(df):
         ax.axvline(0, color='gray', linewidth=0.8, linestyle='-')
         ax.invert_yaxis()
 
+        max_abs = float(np.abs(changes).max()) if len(changes) > 0 else 10.0
+        offset = max(max_abs * 0.02, 0.8)
+        min_v = min(float(changes.min()), 0.0)
+        max_v = max(float(changes.max()), 0.0)
+        pad = max(max_abs * 0.18, 4.0)
+        ax.set_xlim(min_v - pad, max_v + pad)
+
         for bar, val in zip(bars, changes):
-            ax.text(bar.get_width() + (1 if val >= 0 else -1),
+            x_pos = bar.get_width() + (offset if val >= 0 else -offset)
+            ha = 'left' if val >= 0 else 'right'
+            ax.text(x_pos,
                     bar.get_y() + bar.get_height()/2,
-                    f'{val:+.1f}%', va='center', fontsize=9,
+                    f'{val:+.1f}%', va='center', ha=ha, fontsize=8.5, fontweight='bold',
                     color=COLORS['success'] if val >= 0 else COLORS['danger'])
 
         fig.tight_layout()
@@ -718,7 +789,8 @@ def plot_seasonal_analysis(df):
 
         ax.set_title('Phân tích Mùa vụ - Doanh thu theo Tháng', fontsize=14, fontweight='bold')
         ax.set_xlabel('Tháng')
-        ax.set_ylabel('Doanh thu TB (VNĐ)')
+        _, curr_label, _ = get_currency_info(df)
+        ax.set_ylabel(f'Doanh thu TB ({curr_label})')
         ax.yaxis.set_major_formatter(ticker.FuncFormatter(_fmt_vnd))
         ax.legend()
 
@@ -759,7 +831,7 @@ def plot_anomaly_detection(df):
         daily = df_copy.groupby(df_copy['Ngày bán'].dt.date)['Thành tiền'].sum().reset_index()
         daily.columns = ['Ngày', 'Doanh thu']
 
-        fig, ax = plt.subplots(figsize=(13, 6))
+        fig, ax = plt.subplots(figsize=(9.2, 5.2))
         ax.plot(range(len(daily)), daily['Doanh thu'], '-', color=COLORS['primary'],
                 alpha=0.5, linewidth=1, label='Doanh thu hàng ngày')
 
@@ -770,9 +842,10 @@ def plot_anomaly_detection(df):
                 ax.plot(i, row['Doanh thu'], 'o', color=COLORS['danger'],
                         markersize=8, zorder=5)
 
+        _, curr_label, is_usd = get_currency_info(df)
         ax.set_title(f'Phát hiện Bất thường ({len(anomalies)} ngày)', fontsize=14, fontweight='bold')
         ax.set_xlabel('Ngày')
-        ax.set_ylabel('Doanh thu (VNĐ)')
+        ax.set_ylabel(f'Doanh thu ({curr_label})')
         ax.yaxis.set_major_formatter(ticker.FuncFormatter(_fmt_vnd))
 
         from matplotlib.lines import Line2D
@@ -782,6 +855,9 @@ def plot_anomaly_detection(df):
                    markersize=8, label=f'Bất thường ({len(anomalies)})'),
         ]
         ax.legend(handles=legend_elements)
+        attach_point_hover(fig, ax, x_labels=daily['Ngày'].astype(str).tolist(),
+                           y_prefix="Doanh thu", x_prefix="Ngày/Tháng/Năm",
+                           y_fmt=lambda v: fmt_money_full(v, is_usd))
         fig.tight_layout()
         return fig
     except Exception as e:
@@ -803,8 +879,8 @@ def plot_employee_performance(df):
         if perf is None or perf.empty:
             return None
 
-        fig, axes = plt.subplots(1, 2, figsize=(14, 6))
-        fig.suptitle('Hiệu suất Nhân viên', fontsize=14, fontweight='bold')
+        fig, axes = plt.subplots(2, 1, figsize=(9.2, 8.0))
+        fig.suptitle('Hiệu suất Nhân viên', fontsize=11, fontweight='bold')
 
         # Top 10 by revenue
         ax = axes[0]
@@ -817,10 +893,11 @@ def plot_employee_performance(df):
         else:
             bar_colors = COLORS['primary']
 
+        _, curr_label, is_usd = get_currency_info(df)
         ax.barh(top10['Mã nhân viên'].astype(str), top10['Doanh thu'],
                 color=bar_colors, alpha=0.8)
         ax.set_title('Top 10 Nhân viên Doanh thu cao nhất')
-        ax.set_xlabel('Doanh thu (VNĐ)')
+        ax.set_xlabel(f'Doanh thu ({curr_label})')
         ax.xaxis.set_major_formatter(ticker.FuncFormatter(_fmt_vnd))
         ax.invert_yaxis()
 
@@ -853,7 +930,7 @@ def plot_inventory_alerts(df):
         if alerts is None or alerts.empty:
             return None
 
-        fig, ax = plt.subplots(figsize=(11, 7))
+        fig, ax = plt.subplots(figsize=(9.2, 5.5))
 
         alert_col = [c for c in alerts.columns if 'Cảnh báo' in c or 'cảnh báo' in c.lower()]
         alert_col = alert_col[0] if alert_col else alerts.columns[-1]
@@ -886,17 +963,25 @@ def plot_cross_sell(df):
         if recs is None or recs.empty:
             return None
 
-        fig, ax = plt.subplots(figsize=(11, 7))
+        fig, ax = plt.subplots(figsize=(9.2, 5.5))
 
         labels = [f"{row.iloc[0]} → {row.iloc[1]}" for _, row in recs.iterrows()]
-        values = recs.iloc[:, 2]  # Số KH mua cùng
+        # Hiển thị Tỷ lệ mua cùng (%) thay cho số khách hàng mua cùng
+        values = recs.iloc[:, 3] if recs.shape[1] > 3 else recs.iloc[:, 2]
 
-        ax.barh(range(len(labels)), values, color=COLORS['teal'], alpha=0.8)
+        bars = ax.barh(range(len(labels)), values, color=COLORS['teal'], alpha=0.85)
         ax.set_yticks(range(len(labels)))
         ax.set_yticklabels(labels, fontsize=8)
-        ax.set_xlabel('Số khách hàng mua cùng')
-        ax.set_title('Top 10 Gợi ý Cross-sell', fontsize=14, fontweight='bold')
+        ax.set_xlabel('Tỷ lệ mua cùng (%)')
+        ax.set_title('Top 10 Gợi ý Bán kèm (Tỷ lệ mua cùng %)', fontsize=12, fontweight='bold')
         ax.invert_yaxis()
+
+        max_v = float(values.max()) if not values.empty else 1.0
+        for bar, val in zip(bars, values):
+            ax.text(bar.get_width() + max_v * 0.02,
+                    bar.get_y() + bar.get_height() / 2,
+                    f'{val:.1f}%', va='center', fontsize=8.5, fontweight='bold', color='#0f766e')
+        ax.set_xlim(0, max_v * 1.18)
 
         fig.tight_layout()
         return fig
@@ -906,41 +991,149 @@ def plot_cross_sell(df):
 
 
 def plot_kpi_dashboard(df):
-    """Biểu đồ tổng hợp KPI toàn cảnh."""
+    """Dashboard Tổng hợp KPI 3 tầng trực quan: Thẻ KPI -> Biểu đồ toàn cảnh -> Highlight nhanh."""
     if df.empty:
         return None
     try:
+        from matplotlib.patches import FancyBboxPatch
+        from matplotlib.gridspec import GridSpec
         from FUNCTION.decision_support import kpi_summary
         kpi = kpi_summary(df)
         if kpi is None:
             return None
 
-        fig, axes = plt.subplots(2, 3, figsize=(13, 5.2))
-        fig.suptitle('Dashboard KPI Tổng Hợp', fontsize=14, fontweight='bold')
+        fig = plt.figure(figsize=(9.2, 9.8))
+        fig.patch.set_facecolor('#f8fafc')
+        fig.suptitle('DASHBOARD TỔNG QUAN HOẠT ĐỘNG KINH DOANH (KPI)',
+                     fontsize=12, fontweight='bold', color='#0f172a', y=0.98)
 
+        # Lưới 3 tầng: Tầng 1 (Thẻ KPI), Tầng 2 (Area + Donut), Tầng 3 (3 Insight Highlight)
+        gs = GridSpec(3, 12, figure=fig, height_ratios=[1.15, 2.35, 1.05], hspace=0.38, wspace=0.55)
+
+        _, curr_label, is_usd = get_currency_info(df)
         tong_dt = kpi.get('tong_doanh_thu', 0)
-        dt_text = f"{tong_dt / 1e9:.2f} Tỷ VNĐ\n({tong_dt:,.0f} đ)" if tong_dt >= 1e9 else f"{tong_dt:,.0f} VNĐ"
+        dt_main = fmt_money_short(tong_dt, is_usd)
+        tang_truong = kpi.get('tang_truong_dt', 0)
+        tt_badge = f"▲ {tang_truong:+.1f}%" if tang_truong >= 0 else f"▼ {tang_truong:+.1f}%"
+        tt_color = '#16a34a' if tang_truong >= 0 else '#dc2626'
 
-        # KPI Cards
-        kpi_items = [
-            ('Tổng Doanh Thu', dt_text, COLORS['primary']),
-            ('Số Giao Dịch', f"{kpi.get('so_giao_dich', 0):,}", COLORS['success']),
-            ('Giá Trị TB / Đơn', f"{kpi.get('gia_tri_tb_gd', 0):,.0f} VNĐ", COLORS['warning']),
-            ('Số Khách Hàng', f"{kpi.get('so_khach_hang', 0):,}", COLORS['info']),
-            ('Số Mặt Hàng', f"{kpi.get('so_san_pham', 0)}", COLORS['purple']),
-            ('Tăng Trưởng Doanh Thu', f"{kpi.get('tang_truong_dt', 0):+.1f}%", COLORS['teal']),
+        # ========================================================
+        # TẦNG 1: 4 THẺ KPI THU GỌN
+        # ========================================================
+        tier1_cards = [
+            ('TỔNG DOANH THU', dt_main, tt_badge, '#1d4ed8', '#eff6ff', tt_color),
+            ('SỐ GIAO DỊCH', f"{kpi.get('so_giao_dich', 0):,}", 'Tổng đơn hàng', '#059669', '#ecfdf5', '#047857'),
+            ('TB / ĐƠN HÀNG', fmt_money_full(kpi.get('gia_tri_tb_gd', 0), is_usd), 'Giá trị trung bình', '#d97706', '#fffbeb', '#b45309'),
+            ('KHÁCH & MẶT HÀNG', f"{kpi.get('so_khach_hang', 0):,} KH", f"{kpi.get('so_san_pham', 0):,} sản phẩm", '#7c3aed', '#f5f3ff', '#6d28d9'),
         ]
+        for idx, (title, val, sub, accent, bg_c, sub_c) in enumerate(tier1_cards):
+            ax = fig.add_subplot(gs[0, idx*3:(idx+1)*3])
+            ax.set_xlim(0, 1); ax.set_ylim(0, 1); ax.axis('off')
+            ax.add_patch(FancyBboxPatch((0.03, 0.06), 0.94, 0.88,
+                                        boxstyle="round,pad=0.02,rounding_size=0.08",
+                                        facecolor=bg_c, edgecolor=accent, linewidth=1.4,
+                                        transform=ax.transAxes))
+            ax.add_patch(FancyBboxPatch((0.03, 0.84), 0.94, 0.10,
+                                        boxstyle="round,pad=0.0,rounding_size=0.04",
+                                        facecolor=accent, edgecolor='none', transform=ax.transAxes))
+            ax.text(0.5, 0.67, title, ha='center', va='center', fontsize=7.5, fontweight='bold', color='#475569', transform=ax.transAxes)
+            ax.text(0.5, 0.42, val, ha='center', va='center', fontsize=11.5, fontweight='bold', color=accent, transform=ax.transAxes)
+            ax.text(0.5, 0.18, sub, ha='center', va='center', fontsize=7.5, fontweight='bold', color=sub_c, transform=ax.transAxes)
 
-        for ax, (title, value, color) in zip(axes.flat, kpi_items):
-            ax.axis('off')
-            ax.add_patch(plt.Rectangle((0.05, 0.08), 0.9, 0.84, transform=ax.transAxes,
-                                        facecolor=color, alpha=0.1, edgecolor=color, linewidth=2))
-            ax.text(0.5, 0.58, value, ha='center', va='center', fontsize=12,
-                    fontweight='bold', color=color, transform=ax.transAxes)
-            ax.text(0.5, 0.22, title, ha='center', va='center', fontsize=9.5,
-                    fontweight='bold', color='#455a64', transform=ax.transAxes)
+        # ========================================================
+        # TẦNG 2: BIỂU ĐỒ XU HƯỚNG THÁNG (AREA) + TỶ TRỌNG THANH TOÁN (DONUT)
+        # ========================================================
+        ax_area = fig.add_subplot(gs[1, 0:7])
+        if 'Ngày bán' in df.columns and 'Thành tiền' in df.columns:
+            tmp = df[['Ngày bán', 'Thành tiền']].copy()
+            tmp['Ngày bán'] = pd.to_datetime(tmp['Ngày bán'], format='mixed', errors='coerce')
+            tmp = tmp.dropna(subset=['Ngày bán'])
+            if not tmp.empty:
+                tmp['Tháng'] = tmp['Ngày bán'].dt.to_period('M')
+                m_rev = tmp.groupby('Tháng')['Thành tiền'].sum().sort_index()
+                x_labels = [p.strftime('%m-%Y') for p in m_rev.index]
+                x_idx = np.arange(len(x_labels))
+                y_vals = m_rev.values.astype(float)
+                ax_area.plot(x_idx, y_vals, marker='o', color='#1d4ed8', linewidth=2, markersize=5)
+                ax_area.fill_between(x_idx, y_vals, color='#3b82f6', alpha=0.16)
+                ax_area.set_xticks(x_idx)
+                ax_area.set_xticklabels(x_labels, rotation=25, fontsize=7.5)
+                ax_area.yaxis.set_major_formatter(ticker.FuncFormatter(
+                    lambda x, _: (f'${x/1e6:,.2f}M' if is_usd and x >= 1e6 else (f'${x/1e3:,.0f}K' if is_usd and x >= 1e3 else (f'${x:,.0f}' if is_usd else (f'{x/1e6:,.1f}Tr' if x >= 1e6 else f'{x:,.0f}'))))
+                ))
+                ax_area.set_title('Xu Hướng Doanh Thu Theo Tháng', fontsize=9.5, fontweight='bold', color='#1e293b')
+                ax_area.grid(True, linestyle='--', alpha=0.4)
+                attach_point_hover(fig, ax_area, x_labels=x_labels, y_prefix="Doanh thu",
+                                   x_prefix="Tháng", y_fmt=lambda v: fmt_money_full(v, is_usd))
+            else:
+                ax_area.text(0.5, 0.5, 'Chưa có dữ liệu thời gian', ha='center', va='center')
+                ax_area.axis('off')
+        else:
+            ax_area.text(0.5, 0.5, 'Chưa có dữ liệu thời gian', ha='center', va='center')
+            ax_area.axis('off')
 
-        fig.tight_layout()
+        ax_donut = fig.add_subplot(gs[1, 7:12])
+        if 'Phương thức thanh toán' in df.columns and not df['Phương thức thanh toán'].dropna().empty:
+            pm_counts = df['Phương thức thanh toán'].dropna().value_counts().head(6)
+            colors_pm = [PALETTE[i % len(PALETTE)] for i in range(len(pm_counts))]
+            wedges, texts, autotexts = ax_donut.pie(
+                pm_counts.values, labels=pm_counts.index, autopct='%1.0f%%',
+                colors=colors_pm, startangle=140, pctdistance=0.76,
+                wedgeprops=dict(width=0.42, edgecolor='white', linewidth=1.8),
+                textprops={'fontsize': 7.5}
+            )
+            for at in autotexts:
+                at.set_fontweight('bold')
+                at.set_fontsize(7.5)
+            ax_donut.set_title('Tỷ Trọng Thanh Toán', fontsize=9.5, fontweight='bold', color='#1e293b')
+        else:
+            ax_donut.text(0.5, 0.5, 'Chưa có dữ liệu thanh toán', ha='center', va='center')
+            ax_donut.axis('off')
+
+        # ========================================================
+        # TẦNG 3: 3 KHUNG HIGHLIGHT / INSIGHT NHANH
+        # ========================================================
+        top_sp_name, top_sp_val = "Chưa có dữ liệu", ""
+        if 'Tên mặt hàng' in df.columns and 'Số lượng' in df.columns:
+            sp_s = df.groupby('Tên mặt hàng')['Số lượng'].sum()
+            if not sp_s.empty:
+                top_sp_name = str(sp_s.idxmax())[:26]
+                top_sp_val = f"Bán ra: {sp_s.max():,.0f} sản phẩm"
+
+        top_city_name, top_city_val = "Chưa có dữ liệu", ""
+        if 'Thành phố' in df.columns and 'Thành tiền' in df.columns:
+            ct_s = df.groupby('Thành phố')['Thành tiền'].sum()
+            if not ct_s.empty:
+                top_city_name = str(ct_s.idxmax())[:24]
+                top_city_val = f"DT: {fmt_money_short(ct_s.max(), is_usd)}"
+
+        peak_hour_name, peak_hour_val = "Chưa có dữ liệu", ""
+        if 'Ngày bán' in df.columns and 'Thành tiền' in df.columns:
+            dt_col = pd.to_datetime(df['Ngày bán'], format='mixed', errors='coerce')
+            hr_df = df.assign(_hr=dt_col.dt.hour).dropna(subset=['_hr'])
+            if not hr_df.empty:
+                hr_s = hr_df.groupby('_hr')['Thành tiền'].sum()
+                best_h = int(hr_s.idxmax())
+                peak_hour_name = f"{best_h:02d}:00 – {best_h:02d}:59"
+                peak_hour_val = f"DT: {fmt_money_short(hr_s.max(), is_usd)}"
+
+        insights = [
+            ('SẢN PHẨM BÁN CHẠY NHẤT', top_sp_name, top_sp_val, '#0f766e', '#f0fdfa'),
+            ('THÀNH PHỐ DẪN ĐẦU', top_city_name, top_city_val, '#be185d', '#fdf2f8'),
+            ('KHUNG GIỜ VÀNG MUA SẮM', peak_hour_name, peak_hour_val, '#b45309', '#fffbeb'),
+        ]
+        for idx, (title, main_t, sub_t, accent, bg_c) in enumerate(insights):
+            ax = fig.add_subplot(gs[2, idx*4:(idx+1)*4])
+            ax.set_xlim(0, 1); ax.set_ylim(0, 1); ax.axis('off')
+            ax.add_patch(FancyBboxPatch((0.03, 0.06), 0.94, 0.88,
+                                        boxstyle="round,pad=0.02,rounding_size=0.07",
+                                        facecolor=bg_c, edgecolor=accent, linewidth=1.3,
+                                        transform=ax.transAxes))
+            ax.text(0.5, 0.74, title, ha='center', va='center', fontsize=7.5, fontweight='bold', color='#475569', transform=ax.transAxes)
+            ax.text(0.5, 0.46, main_t, ha='center', va='center', fontsize=10, fontweight='bold', color=accent, transform=ax.transAxes)
+            ax.text(0.5, 0.20, sub_t, ha='center', va='center', fontsize=8, color='#334155', transform=ax.transAxes)
+
+        fig.subplots_adjust(left=0.08, right=0.97, top=0.93, bottom=0.03)
         return fig
     except Exception as e:
         logging.error(f"Lỗi tạo biểu đồ KPI dashboard: {e}")
