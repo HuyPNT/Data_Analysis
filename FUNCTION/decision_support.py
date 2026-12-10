@@ -44,7 +44,7 @@ def cross_sell_recommendations(df: pd.DataFrame, top_n: int = 10) -> pd.DataFram
         valid_df = df.dropna(subset=['Mã khách hàng', 'Tên mặt hàng']).copy()
         valid_df['Mã khách hàng'] = valid_df['Mã khách hàng'].astype(str).str.strip()
         valid_df['Tên mặt hàng'] = valid_df['Tên mặt hàng'].astype(str).str.strip()
-        valid_df = valid_df[~valid_df['Mã khách hàng'].isin(['', 'nan', 'None', 'null'])]
+        valid_df = valid_df[~valid_df['Mã khách hàng'].str.upper().isin(['', 'NAN', 'NONE', 'NULL', 'KH_UNKNOWN', 'N/A'])]
 
         if valid_df.empty:
             logger.warning("cross_sell_recommendations: Không tìm thấy khách hàng định danh.")

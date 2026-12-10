@@ -4,6 +4,23 @@ Hỗ trợ hiển thị tooltip khi di chuột vào các điểm tròn (marker='
 import numpy as np
 
 
+def _place_annot_inside(annot, ax, event):
+    """Tự động lật hướng tooltip (trái/phải, trên/dưới) dùng tọa độ pixel của chuột (hoạt động cả với trục chữ/ngày)."""
+    try:
+        fx, fy = ax.transAxes.inverted().transform((event.x, event.y))
+        ox = -14 if fx > 0.58 else 12
+        oy = -16 if fy > 0.70 else 12
+        ha = 'right' if fx > 0.58 else 'left'
+        va = 'top' if fy > 0.70 else 'bottom'
+        annot.set_position((ox, oy))
+        annot.set_ha(ha)
+        annot.set_va(va)
+    except Exception:
+        annot.set_position((12, 12))
+        annot.set_ha('left')
+        annot.set_va('bottom')
+
+
 def attach_point_hover(fig, ax, x_labels=None, y_prefix="Giá trị", x_prefix="Thời gian", y_fmt=None):
     """
     Gắn sự kiện hover chuột cho các đường có điểm tròn hoặc scatter trên trục `ax`.
@@ -86,6 +103,7 @@ def attach_point_hover(fig, ax, x_labels=None, y_prefix="Giá trị", x_prefix="
 
                 x_str = _format_x(x_pos, idx)
                 annot.xy = (x_pos, y_pos)
+                _place_annot_inside(annot, ax, event)
                 annot.set_text(f"{prefix}: {_format_y(y_num)}\n{x_prefix}: {x_str}")
                 annot.set_visible(True)
                 fig.canvas.draw_idle()
@@ -110,6 +128,7 @@ def attach_point_hover(fig, ax, x_labels=None, y_prefix="Giá trị", x_prefix="
                             prefix = f"{coll_label}"
                         x_str = _format_x(x_pos, idx)
                         annot.xy = (x_pos, y_pos)
+                        _place_annot_inside(annot, ax, event)
                         annot.set_text(f"{prefix}: {_format_y(float(y_pos))}\n{x_prefix}: {x_str}")
                         annot.set_visible(True)
                         fig.canvas.draw_idle()
@@ -172,6 +191,7 @@ def attach_bar_hover(fig, ax, labels=None, val_prefix="Giá trị", label_prefix
 
                 lbl = str(labels[idx]) if (labels is not None and idx < len(labels)) else default_lbl
                 annot.xy = (x_pos, y_pos)
+                _place_annot_inside(annot, ax, event)
                 annot.set_text(f"{val_prefix}: {_fmt_val(val)}\n{label_prefix}: {lbl}")
                 annot.set_visible(True)
                 fig.canvas.draw_idle()

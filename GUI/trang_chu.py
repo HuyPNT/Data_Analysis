@@ -49,13 +49,6 @@ class TrangChuGUI:
         ).pack(side="left", padx=5)
 
         tk.Button(
-            btn_frame, text="🧹 Làm Sạch Dữ Liệu",
-            command=self.clean_data,
-            bg="#e67e22", fg="white", font=("Arial", 10),
-            relief='flat', padx=10
-        ).pack(side="left", padx=5)
-
-        tk.Button(
             btn_frame, text="💾 Xuất CSV",
             command=self.export_clean_data,
             bg="#8e44ad", fg="white", font=("Arial", 10),
@@ -232,8 +225,19 @@ class TrangChuGUI:
 
         def worker():
             try:
+                from FUNCTION.data_cleaning import full_clean_pipeline
                 df = data_loader.load_folder(folder_path)
-                msg = f"Đã nạp {len(df):,} dòng từ thư mục '{folder_name}'!" if df is not None and not df.empty else ""
+                if df is not None and not df.empty:
+                    src_curr = df.attrs.get('source_currency', 'VNĐ')
+                    before_n = len(df)
+                    df, rep = full_clean_pipeline(df)
+                    df.attrs['source_currency'] = src_curr
+                    msg = (
+                        f"Đã nạp và tự động làm sạch thư mục '{folder_name}'!\n"
+                        f"Số dòng: {before_n:,} → {len(df):,} dòng (trùng: {rep.get('duplicates', 0):,}, ngoại lệ: {rep.get('outliers_count', 0):,})"
+                    )
+                else:
+                    msg = ""
                 self.root.after(0, lambda: self._on_data_loaded(df, f"thư mục '{folder_name}'", msg))
             except Exception as e:
                 self.root.after(0, lambda err=str(e): self._on_data_error(err))
@@ -255,8 +259,19 @@ class TrangChuGUI:
 
         def worker():
             try:
+                from FUNCTION.data_cleaning import full_clean_pipeline
                 df = data_loader.load_sales_data(file_paths)
-                msg = f"Đã nạp {len(file_paths)} file ({len(df):,} dòng): {file_names}" if df is not None and not df.empty else ""
+                if df is not None and not df.empty:
+                    src_curr = df.attrs.get('source_currency', 'VNĐ')
+                    before_n = len(df)
+                    df, rep = full_clean_pipeline(df)
+                    df.attrs['source_currency'] = src_curr
+                    msg = (
+                        f"Đã nạp và tự động làm sạch {len(file_paths)} file ({len(df):,} dòng): {file_names}\n"
+                        f"Trước → Sau: {before_n:,} → {len(df):,} (trùng: {rep.get('duplicates', 0):,}, ngoại lệ: {rep.get('outliers_count', 0):,})"
+                    )
+                else:
+                    msg = ""
                 self.root.after(0, lambda: self._on_data_loaded(df, f"{len(file_paths)} file | {file_names}", msg))
             except Exception as e:
                 self.root.after(0, lambda err=str(e): self._on_data_error(err))
